@@ -25,6 +25,7 @@ namespace Stat
         {
             public int Pid;
             public SafeProcessHandle Handle;
+            public long Creation; // FILETIME the process started; tells a process apart from a later one with the same PID
             public ProcessSeries Series;
             public bool HasBaseline;
             public long PrevCpu100ns;
@@ -114,26 +115,22 @@ namespace Stat
             Dictionary<int, Native.ProcessEntry> snapshot;
             try { snapshot = Native.SnapshotProcesses(); }
             catch { snapshot = new Dictionary<int, Native.ProcessEntry>(); }
-
-            // --- Stop tracking processes that are no longer targets (e.g. stopped listening) ---
-            foreach (int pid in _trackers.Keys.Where(p => !targets.ContainsKey(p)).ToList())
-            {
-                var t = _trackers[pid];
-                bool exited = HasExited(t.Handle);
-                Close(t, exited ? "exited" : "not-listening",
-                    exited ? $"{Label(t.Series)} exited." : $"{Label(t.Series)} is no longer listening on the monitored ports.");
-            }
+            var childrenOf = _options.Children ? ChildrenByParent(snapshot) : null;
 
             // --- Sample each target, adding every sample of this pass into the Total ---
+            // With --children, the children of each target are queued once the target is open, so a child
+            // is always checked against a parent whose creation time is known (see Open).
             var total = new Sample();
             int sampled = 0;
-            foreach (var kv in targets)
+            var parentOf = new Dictionary<int, Tracker>(); // targets found only as a child -> their parent
+            var queue = new Queue<int>(targets.Keys);
+            while (queue.Count > 0)
             {
-                int pid = kv.Key;
-                string source = string.Join(", ", kv.Value);
+                int pid = queue.Dequeue();
+                string source = string.Join(", ", targets[pid]);
                 if (!_trackers.TryGetValue(pid, out var tracker))
                 {
-                    tracker = Open(pid, source, snapshot);
+                    tracker = Open(pid, source, snapshot, parentOf.TryGetValue(pid, out var parent) ? parent : null);
                     if (tracker == null) continue;
                 }
                 else if (HasExited(tracker.Handle))
@@ -142,15 +139,37 @@ namespace Stat
                     continue;
                 }
 
-                if (snapshot.TryGetValue(pid, out var entry))
-                {
-                    if (!string.IsNullOrEmpty(entry.Name)) tracker.Series.Name = entry.Name;
-                }
+                snapshot.TryGetValue(pid, out var entry);
+                if (!string.IsNullOrEmpty(entry.Name)) tracker.Series.Name = entry.Name;
                 tracker.Series.Source = source;
-                var sample = Sample(tracker, snapshot.TryGetValue(pid, out entry) ? entry.Threads : -1);
+                var sample = Sample(tracker, entry.Name != null ? entry.Threads : -1);
+                if (!_trackers.ContainsKey(pid)) continue; // closed while sampling (exited or access lost)
+
+                if (childrenOf != null && pid != SystemPid && childrenOf.TryGetValue(pid, out var kids))
+                {
+                    foreach (int kid in kids)
+                    {
+                        if (targets.ContainsKey(kid)) continue;
+                        AddSource(targets, kid, $"child of PID {pid}");
+                        parentOf[kid] = tracker;
+                        queue.Enqueue(kid);
+                    }
+                }
+
                 if (sample == null) continue;
                 for (int i = 0; i < M.Count; i++) total.V[i] += sample.V[i];
                 sampled++;
+            }
+
+            // --- Stop tracking processes that are no longer targets (stopped listening, or parent gone) ---
+            foreach (int pid in _trackers.Keys.Where(p => !targets.ContainsKey(p)).ToList())
+            {
+                var t = _trackers[pid];
+                bool exited = HasExited(t.Handle);
+                bool child = (t.Series.Source ?? "").StartsWith("child of ", StringComparison.Ordinal);
+                if (exited) Close(t, "exited", $"{Label(t.Series)} exited.");
+                else if (child) Close(t, "detached", $"{Label(t.Series)} is no longer a child of a monitored process.");
+                else Close(t, "not-listening", $"{Label(t.Series)} is no longer listening on the monitored ports.");
             }
 
             if (sampled > 0)
@@ -168,7 +187,28 @@ namespace Stat
             if (!list.Contains(source)) list.Add(source);
         }
 
-        private Tracker Open(int pid, string source, Dictionary<int, Native.ProcessEntry> snapshot)
+        /// <summary>
+        /// The System process. Ports served by http.sys (IIS and others) are owned by it, and its children
+        /// are Windows itself, not the web workers, so --children does not expand it.
+        /// </summary>
+        private const int SystemPid = 4;
+
+        private static Dictionary<int, List<int>> ChildrenByParent(Dictionary<int, Native.ProcessEntry> snapshot)
+        {
+            var map = new Dictionary<int, List<int>>();
+            foreach (var kv in snapshot)
+            {
+                int parent = kv.Value.ParentPid;
+                if (parent <= 0 || parent == kv.Key) continue;
+                if (!map.TryGetValue(parent, out var list)) map[parent] = list = new List<int>();
+                list.Add(kv.Key);
+            }
+            foreach (var list in map.Values) list.Sort();
+            return map;
+        }
+
+        /// <param name="parent">For a process found only through --children: the monitored process it is a child of.</param>
+        private Tracker Open(int pid, string source, Dictionary<int, Native.ProcessEntry> snapshot, Tracker parent)
         {
             string name = snapshot.TryGetValue(pid, out var entry) && !string.IsNullOrEmpty(entry.Name) ? entry.Name : null;
             string who = name != null ? $"{name} (PID {pid})" : $"PID {pid}";
@@ -198,6 +238,14 @@ namespace Stat
                 return null;
             }
 
+            // Windows keeps a process's parent PID after the parent exits, so a new process that reuses
+            // that PID looks like the parent of older, unrelated processes. A real child starts after its parent.
+            if (parent != null && creation < parent.Creation)
+            {
+                handle.Dispose();
+                return null;
+            }
+
             if (_options.Pids.Contains(pid))
             {
                 if (_requestedIdentity.TryGetValue(pid, out long known) && known != creation)
@@ -224,13 +272,16 @@ namespace Stat
             {
                 series.Status = "running";
                 series.EndedAt = null;
+                // A child has no port or PID label of its own, so it shares its parent's (e.g. node:api for every worker).
+                if (label == null && parent != null) label = parent.Series.Label;
                 if (series.Label == null) series.Label = label;
             });
 
-            var tracker = new Tracker { Pid = pid, Handle = handle, Series = series };
+            var tracker = new Tracker { Pid = pid, Handle = handle, Series = series, Creation = creation };
             _trackers[pid] = tracker;
             who = Label(series);
-            Report($"pid:{pid}", "monitoring:" + creation, "info", $"Monitoring {who} via {source}.");
+            Report($"pid:{pid}", "monitoring:" + creation, "info",
+                parent != null ? $"Monitoring {who}, a {source}." : $"Monitoring {who} via {source}.");
             return tracker;
         }
 

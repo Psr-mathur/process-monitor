@@ -96,9 +96,11 @@ namespace Stat
         {
             public string Name;
             public int Threads;
+            /// <summary>PID of the creator. Windows does not clear it when the parent exits, so it may name a reused PID.</summary>
+            public int ParentPid;
         }
 
-        /// <summary>One snapshot of every process: executable name and thread count, keyed by PID.</summary>
+        /// <summary>One snapshot of every process: executable name, thread count and parent PID, keyed by PID.</summary>
         public static Dictionary<int, ProcessEntry> SnapshotProcesses()
         {
             const uint TH32CS_SNAPPROCESS = 0x00000002;
@@ -115,7 +117,10 @@ namespace Stat
                     string exe = entry.szExeFile ?? "";
                     string name = exe.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
                         ? exe.Substring(0, exe.Length - 4) : exe;
-                    result[(int)entry.th32ProcessID] = new ProcessEntry { Name = name, Threads = (int)entry.cntThreads };
+                    result[(int)entry.th32ProcessID] = new ProcessEntry
+                    {
+                        Name = name, Threads = (int)entry.cntThreads, ParentPid = (int)entry.th32ParentProcessID,
+                    };
                 } while (Process32NextW(snapshot, ref entry));
             }
             finally

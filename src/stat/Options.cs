@@ -12,6 +12,8 @@ namespace Stat
     {
         public List<int> Pids { get; } = new List<int>();
         public List<int> Ports { get; } = new List<int>();
+        /// <summary>Also monitor every descendant of the targets (e.g. PM2 or Node cluster workers).</summary>
+        public bool Children { get; private set; }
         public double IntervalSeconds { get; private set; } = 1.0;
         public int UiPort { get; private set; } = 6565;
         public IPAddress UiHost { get; private set; } = IPAddress.Loopback;
@@ -30,12 +32,16 @@ Usage:
   {Brand.Exe} --port=5000,1433
   {Brand.Exe} --pid=21332 --port=5000,1433 --interval=0.5 --out=report.html
   {Brand.Exe} --port=3000,4000 --label=3000:fe,4000:be
+  {Brand.Exe} --port=8080 --children
 
 Targets (at least one required):
   --pid=PID[,PID...]       Process IDs to monitor (commas or spaces)
   --port=PORT[,PORT...]    Monitor whatever process listens on these TCP ports
 
 Options:
+  --children               Also monitor every child process of the targets, and
+                           their children. Use it for PM2 or Node cluster apps,
+                           where the port is owned by the parent, not the workers.
   --interval=SECONDS       Sampling interval, decimals allowed (default 1)
   --ui-port=PORT           Port for the live dashboard (default 6565)
   --ui-host=ADDRESS        Address the dashboard binds to (default 127.0.0.1).
@@ -91,6 +97,10 @@ Press Ctrl+C to stop.";
                     case "port":
                         AddNumbers(o.Ports, value ?? "", "port");
                         lastList = "port";
+                        break;
+                    case "children":
+                        if (value != null) throw new ArgumentException("--children takes no value.");
+                        o.Children = true;
                         break;
                     case "interval":
                         if (!double.TryParse(RequireValue(name, value), NumberStyles.Float, CultureInfo.InvariantCulture, out double interval)
