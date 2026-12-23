@@ -4,7 +4,7 @@ Built by **Prakash Mathur** · [github.com/Psr-mathur/process-monitor](https://g
 
 A single-file Windows process monitor. `process-monitor.exe` samples CPU, memory, threads, handles and I/O for the processes you choose, shows them on a **live web dashboard**, and can write a **self-contained HTML report** when you stop it, similar to k6's web dashboard and report.
 
-- One `process-monitor.exe` (about 300 KB). No installer, no runtime to install, no internet access needed.
+- One `process-monitor.exe` (about 380 KB). No installer, no runtime to install, no internet access needed.
 - Pick processes by PID, by TCP listening port, or both. Add `--children` to include their child processes (PM2 and Node cluster workers).
 - A **Total** line and row adds up every monitored process, so you see their combined peak.
 - **Label** processes (`node:be`, `node:fe`) from the dashboard or the command line.
@@ -161,9 +161,23 @@ Windows records one owner for each listening socket: the process that created it
 - Each child is its own row, shown as `PID 5678, child of PID 3316`. The Total includes them, so it shows the whole app's load.
 - A worker that restarts under a new PID is picked up automatically. A child whose parent is no longer monitored is marked **no longer a child**.
 - A child without a label of its own takes its parent's label, so with `--label=8080:api` every worker shows as `node:api`.
-- It includes **every** descendant. PM2's daemon is the parent of all apps it manages, so other PM2 apps on the same machine and helper processes such as `conhost` appear too. Untick the ones you don't want to see; they still count in the Total.
+- It includes **every** descendant, so helper processes appear too, such as `conhost` (the console host Windows starts for Node; it uses almost no CPU or memory). Untick the ones you don't want to see; they still count in the Total.
+- Without `--children`, a child's usage is not counted anywhere: Windows reports each process's CPU, memory and I/O on its own, so the parent's figures never include its children.
 - A process is only taken as a child if it started after its parent, so a process whose real parent has exited is not wrongly attached to a newer process that reused the parent's PID.
 - Ports served by `http.sys` (IIS and others) are owned by the System process (PID 4); `--children` does not expand it. Monitor the worker processes with `--pid`.
+
+#### Several PM2 apps on one machine
+
+PM2's daemon is the parent of **every** app it runs, and it also owns the port of every app in cluster mode. So with several PM2 apps, `--port=8080 --children` monitors all of them, not just the app on 8080, and the Total is all PM2 apps combined.
+
+To monitor one PM2 app, pass its PIDs from `pm2 jlist` (replace `app` with the name shown by `pm2 ls`):
+
+```powershell
+$pids = (pm2 jlist | ConvertFrom-Json | ? name -eq 'app').pid -join ','
+process-monitor.exe --pid=$pids
+```
+
+A worker that PM2 restarts gets a new PID and is not followed; run the command again after a restart.
 
 ## Security
 
@@ -209,6 +223,7 @@ Project layout:
 |---|---|
 | `port 6565 is already in use` | Another program (or another `process-monitor.exe`) is using the port. Use `--ui-port=7000`. |
 | `Access denied to ... (PID n)` | Run `process-monitor.exe` from an elevated (Administrator) prompt. |
+| A PM2 or Node cluster app shows only one PID, with almost no CPU | That PID is the parent (PM2's daemon or the cluster primary); the workers do the work. Add `--children`, or see [Several PM2 apps](#several-pm2-apps-on-one-machine). |
 | `Nothing is listening on TCP port n` | The application isn't listening yet, or listens on a different port. `process-monitor.exe` keeps checking. |
 | Dashboard not reachable from another machine | Start with `--ui-host=0.0.0.0` and allow the port through Windows Firewall. |
 | SmartScreen warns about the exe | Expected for unsigned executables. Choose **More info > Run anyway**, or sign the binary. |
