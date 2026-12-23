@@ -762,7 +762,7 @@
     return null;
   }
 
-  const STATUS_TEXT = { running: 'running', exited: 'exited', 'not-listening': 'stopped listening', unavailable: 'access lost', stopped: 'all stopped' };
+  const STATUS_TEXT = { running: 'running', exited: 'exited', 'not-listening': 'stopped listening', detached: 'no longer a child', unavailable: 'access lost', stopped: 'all stopped' };
   const LAMP_FOR = { running: 'on', exited: 'fault' };
 
   function signedMB(v) {
@@ -812,9 +812,11 @@
       meta = 'Sum of all ' + state.order.length + ' processes at each sample';
       if (p.status !== 'running') meta += ', ' + (STATUS_TEXT[p.status] || p.status);
     } else {
-      // Sources look like "pid", "port 5057" or "pid, port 5057".
-      const ports = p.source.split(', ').filter(s => s !== 'pid');
-      meta = 'PID ' + p.pid + (ports.length ? ' on ' + ports.join(' and ') : '');
+      // Sources look like "pid", "port 5057", "pid, port 5057" or "child of PID 3316".
+      const parts = p.source.split(', ');
+      const ports = parts.filter(s => s.startsWith('port '));
+      const parent = parts.find(s => s.startsWith('child of '));
+      meta = 'PID ' + p.pid + (ports.length ? ' on ' + ports.join(' and ') : '') + (parent ? ', ' + parent : '');
       if (p.status !== 'running') meta += ', ' + (STATUS_TEXT[p.status] || p.status) + (p.endedAt ? ' at ' + fmtTime(p.endedAt) : '');
     }
     c[1].querySelector('.pmeta').textContent = meta;

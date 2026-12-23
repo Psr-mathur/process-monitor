@@ -13,7 +13,7 @@
     <DebugType>embedded</DebugType>
     <GenerateSupportedRuntime>false</GenerateSupportedRuntime>
     <AutoGenerateBindingRedirects>false</AutoGenerateBindingRedirects>
-    <Version>1.1.0</Version>
+    <Version>1.2.0</Version>
     <!-- Shown in the exe's Properties > Details tab; AssemblyTitle is the "File description" Task Manager displays. -->
     <Product>process-monitor</Product>
     <AssemblyTitle>process-monitor by Prakash Mathur</AssemblyTitle>

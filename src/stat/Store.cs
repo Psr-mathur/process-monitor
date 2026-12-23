@@ -90,7 +90,7 @@ namespace Stat
         public long FirstSample;
         public long LastSample;
         public long? EndedAt;
-        public string Status = "running"; // running | exited | not-listening | unavailable
+        public string Status = "running"; // running | exited | not-listening | detached | unavailable
         public int Color;          // categorical slot, fixed for the life of the run; -2 = the Total series
         public string Label;       // user text shown after the name, e.g. "be" in "node:be"
 
